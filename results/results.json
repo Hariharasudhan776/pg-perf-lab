@@ -1,0 +1,601 @@
+{
+  "generatedAt": "2026-08-19 11:42 UTC",
+  "runs": 5,
+  "scale": 1,
+  "settings": {
+    "server_version": "17.5",
+    "shared_buffers": "128MB",
+    "work_mem": "4MB",
+    "effective_cache_size": "4GB",
+    "max_parallel_workers_per_gather": "2",
+    "jit": "on",
+    "random_page_cost": "4"
+  },
+  "tables": [
+    {
+      "table_name": "order_items",
+      "live_rows": "3000398",
+      "total_size": "260 MB"
+    },
+    {
+      "table_name": "orders",
+      "live_rows": "1000000",
+      "total_size": "94 MB"
+    },
+    {
+      "table_name": "products",
+      "live_rows": "200000",
+      "total_size": "21 MB"
+    },
+    {
+      "table_name": "customers",
+      "live_rows": "50000",
+      "total_size": "5280 kB"
+    }
+  ],
+  "results": [
+    {
+      "id": "01",
+      "slug": "unindexed-foreign-key",
+      "title": "A foreign key with no index behind it",
+      "claim": "PostgreSQL indexes the referenced column, never the referencing one.",
+      "problem": "Declaring `order_items.order_id REFERENCES orders(id)` creates no index on `order_items`. The constraint is enforced by looking up the *parent* PK, so nothing about the child table is indexed. Every \"show me the lines on this order\" query therefore scans all 3M rows. The same missing index also makes `DELETE FROM orders` slow, because each delete re-scans the child table to check the constraint.",
+      "fix": "Create the index PostgreSQL did not create for you.",
+      "sameSql": true,
+      "fixKind": "index",
+      "baselineSql": "SELECT id, product_id, quantity, unit_price\n              FROM order_items\n             WHERE order_id = $1",
+      "optimisedSql": "SELECT id, product_id, quantity, unit_price\n              FROM order_items\n             WHERE order_id = $1",
+      "fixSql": [
+        "CREATE INDEX idx_order_items_order_id ON order_items (order_id)"
+      ],
+      "preSql": [],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          162.569,
+          152.821,
+          142.971,
+          131.428,
+          134.33
+        ],
+        "medianMs": 142.971,
+        "meanMs": 144.8238,
+        "minMs": 131.428,
+        "maxMs": 162.569,
+        "planningMs": 0.047,
+        "shape": [
+          "Gather",
+          "Seq Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 13716,
+          "read": 11288
+        },
+        "planText": "Gather  (cost=1000.00..41631.47 rows=4 width=26) (actual time=74.029..129.690 rows=3 loops=1)\n  Workers Planned: 2\n  Workers Launched: 2\n  Buffers: shared hit=13792 read=11212\n  ->  Parallel Seq Scan on order_items  (cost=0.00..40631.07 rows=2 width=26) (actual time=58.702..69.689 rows=1 loops=3)\n        Filter: (order_id = '500000'::bigint)\n        Rows Removed by Filter: 1000132\n        Buffers: shared hit=13792 read=11212\nPlanning Time: 0.047 ms\nExecution Time: 129.704 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          0.012,
+          0.012,
+          0.012,
+          0.011,
+          0.01
+        ],
+        "medianMs": 0.012,
+        "meanMs": 0.0114,
+        "minMs": 0.01,
+        "maxMs": 0.012,
+        "planningMs": 0.028,
+        "shape": [
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 4,
+          "read": 0
+        },
+        "planText": "Index Scan using idx_order_items_order_id on order_items  (cost=0.43..8.50 rows=4 width=26) (actual time=0.005..0.005 rows=3 loops=1)\n  Index Cond: (order_id = '500000'::bigint)\n  Buffers: shared hit=4\nPlanning Time: 0.028 ms\nExecution Time: 0.010 ms"
+      },
+      "speedup": 11914.25,
+      "sizes": null
+    },
+    {
+      "id": "02",
+      "slug": "non-sargable-date-cast",
+      "title": "Casting an indexed column kills the index",
+      "claim": "Wrapping the column in a cast or function makes the predicate unindexable.",
+      "problem": "`WHERE ordered_at::date = $1` reads naturally and is extremely common, but the index is on `ordered_at`, not on `ordered_at::date`. The planner cannot use it, so it computes the cast for all 1M rows. Note that you cannot rescue this with an expression index either: casting `timestamptz` to `date` depends on the session TimeZone, which makes it STABLE rather than IMMUTABLE, and PostgreSQL refuses to index a non-immutable expression.",
+      "fix": "Rewrite as a half-open range on the bare column. The predicate becomes sargable, the existing index applies, and the half-open form (`>= d AND < d+1`) is correct regardless of the column precision.",
+      "sameSql": false,
+      "fixKind": "query rewrite",
+      "baselineSql": "SELECT count(*) AS orders, coalesce(sum(total_amount), 0) AS revenue\n              FROM orders\n             WHERE ordered_at::date = $1::date",
+      "optimisedSql": "SELECT count(*) AS orders, coalesce(sum(total_amount), 0) AS revenue\n              FROM orders\n             WHERE ordered_at >= $1::date\n               AND ordered_at <  ($1::date + 1)",
+      "fixSql": [],
+      "preSql": [
+        "CREATE INDEX idx_orders_ordered_at ON orders (ordered_at)"
+      ],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          109.515,
+          123.962,
+          117.972,
+          110.474,
+          182.697
+        ],
+        "medianMs": 117.972,
+        "meanMs": 128.924,
+        "minMs": 109.515,
+        "maxMs": 182.697,
+        "planningMs": 0.065,
+        "shape": [
+          "Gather",
+          "Seq Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 768,
+          "read": 8539
+        },
+        "planText": "Finalize Aggregate  (cost=16567.65..16567.65 rows=1 width=40) (actual time=95.653..116.784 rows=1 loops=1)\n  Buffers: shared hit=832 read=8475\n  ->  Gather  (cost=16567.42..16567.63 rows=2 width=40) (actual time=95.531..116.777 rows=3 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=832 read=8475\n        ->  Partial Aggregate  (cost=15567.42..15567.43 rows=1 width=40) (actual time=53.914..53.914 rows=1 loops=3)\n              Buffers: shared hit=832 read=8475\n              ->  Parallel Seq Scan on orders  (cost=0.00..15557.00 rows=2083 width=6) (actual time=0.708..53.793 rows=313 loops=3)\n                    Filter: ((ordered_at)::date = '2024-06-15'::date)\n                    Rows Removed by Filter: 333020\n                    Buffers: shared hit=832 read=8475\nPlanning Time: 0.065 ms\nExecution Time: 116.810 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          1.138,
+          0.858,
+          1.155,
+          0.965,
+          1.093
+        ],
+        "medianMs": 1.093,
+        "meanMs": 1.0417999999999998,
+        "minMs": 0.858,
+        "maxMs": 1.155,
+        "planningMs": 0.08,
+        "shape": [
+          "Bitmap Heap Scan",
+          "Bitmap Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 886,
+          "read": 0
+        },
+        "planText": "Aggregate  (cost=2724.68..2724.69 rows=1 width=40) (actual time=1.013..1.014 rows=1 loops=1)\n  Buffers: shared hit=886\n  ->  Bitmap Heap Scan on orders  (cost=21.78..2720.12 rows=913 width=6) (actual time=0.174..0.859 rows=939 loops=1)\n        Recheck Cond: ((ordered_at >= '2024-06-15'::date) AND (ordered_at < '2024-06-16'::date))\n        Heap Blocks: exact=880\n        Buffers: shared hit=886\n        ->  Bitmap Index Scan on idx_orders_ordered_at  (cost=0.00..21.56 rows=913 width=0) (actual time=0.095..0.095 rows=939 loops=1)\n              Index Cond: ((ordered_at >= '2024-06-15'::date) AND (ordered_at < '2024-06-16'::date))\n              Buffers: shared hit=6\nPlanning Time: 0.089 ms\nExecution Time: 1.035 ms"
+      },
+      "speedup": 107.93412625800549,
+      "sizes": null
+    },
+    {
+      "id": "03",
+      "slug": "leading-wildcard-search",
+      "title": "Substring search with a leading wildcard",
+      "claim": "A B-tree cannot help `%foo%`; a trigram GIN index can.",
+      "problem": "A B-tree index is ordered by prefix, so `ILIKE '%widget 42%'` has nothing to seek to and PostgreSQL scans all 200k product names. This is the shape of every naive \"search box\" implementation. Note the `ORDER BY name`: with `ORDER BY id` the planner walks the primary key instead and exits early once it has 50 matches, which hides the problem rather than fixing it.",
+      "fix": "Index trigrams with `pg_trgm` + GIN. PostgreSQL breaks the pattern into three-character sequences, looks each up in the index, intersects the candidates, then rechecks the real pattern on the survivors.",
+      "sameSql": true,
+      "fixKind": "index",
+      "baselineSql": "SELECT id, sku, name, unit_price\n              FROM products\n             WHERE name ILIKE $1\n             ORDER BY id\n             LIMIT 50",
+      "optimisedSql": "SELECT id, sku, name, unit_price\n              FROM products\n             WHERE name ILIKE $1\n             ORDER BY id\n             LIMIT 50",
+      "fixSql": [
+        "CREATE INDEX idx_products_name_trgm ON products USING gin (name gin_trgm_ops)"
+      ],
+      "preSql": [
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+      ],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          117.665,
+          116.701,
+          111.933,
+          113.768,
+          115.272
+        ],
+        "medianMs": 115.272,
+        "meanMs": 115.0678,
+        "minMs": 111.933,
+        "maxMs": 117.665,
+        "planningMs": 0.136,
+        "shape": [
+          "Limit",
+          "Gather Merge",
+          "Sort",
+          "Seq Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 2201,
+          "read": 0
+        },
+        "planText": "Limit  (cost=4634.81..4636.19 rows=12 width=46) (actual time=98.253..111.371 rows=50 loops=1)\n  Buffers: shared hit=2201\n  ->  Gather Merge  (cost=4634.81..4636.19 rows=12 width=46) (actual time=98.252..111.368 rows=50 loops=1)\n        Workers Planned: 1\n        Workers Launched: 1\n        Buffers: shared hit=2201\n        ->  Sort  (cost=3634.80..3634.83 rows=12 width=46) (actual time=75.023..75.025 rows=50 loops=2)\n              Sort Key: id\n              Sort Method: top-N heapsort  Memory: 29kB\n              Buffers: shared hit=2201\n              Worker 0:  Sort Method: quicksort  Memory: 32kB\n              ->  Parallel Seq Scan on products  (cost=0.00..3634.59 rows=12 width=46) (actual time=0.488..74.959 rows=108 loops=2)\n                    Filter: (name ~~* '%widget 42%'::text)\n                    Rows Removed by Filter: 99892\n                    Buffers: shared hit=2164\nPlanning Time: 0.135 ms\nExecution Time: 111.389 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          1.628,
+          1.653,
+          1.494,
+          1.479,
+          1.503
+        ],
+        "medianMs": 1.503,
+        "meanMs": 1.5514,
+        "minMs": 1.479,
+        "maxMs": 1.653,
+        "planningMs": 0.116,
+        "shape": [
+          "Limit",
+          "Sort",
+          "Bitmap Heap Scan",
+          "Bitmap Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 271,
+          "read": 0
+        },
+        "planText": "Limit  (cost=156.42..156.47 rows=20 width=45) (actual time=1.403..1.407 rows=50 loops=1)\n  Buffers: shared hit=271\n  ->  Sort  (cost=156.42..156.47 rows=20 width=45) (actual time=1.402..1.404 rows=50 loops=1)\n        Sort Key: id\n        Sort Method: top-N heapsort  Memory: 29kB\n        Buffers: shared hit=271\n        ->  Bitmap Heap Scan on products  (cost=81.51..155.99 rows=20 width=45) (actual time=1.139..1.376 rows=217 loops=1)\n              Recheck Cond: (name ~~* '%widget 42%'::text)\n              Heap Blocks: exact=205\n              Buffers: shared hit=271\n              ->  Bitmap Index Scan on idx_products_name_trgm  (cost=0.00..81.50 rows=20 width=0) (actual time=1.117..1.117 rows=217 loops=1)\n                    Index Cond: (name ~~* '%widget 42%'::text)\n                    Buffers: shared hit=66\nPlanning:\n  Buffers: shared hit=1\nPlanning Time: 0.114 ms\nExecution Time: 1.474 ms"
+      },
+      "speedup": 76.69461077844312,
+      "sizes": null
+    },
+    {
+      "id": "04",
+      "slug": "top-n-without-sorted-index",
+      "title": "Latest-20 that sorts a million rows to return twenty",
+      "claim": "An index in the right sort order turns a top-N sort into an early exit.",
+      "problem": "\"The 20 most recent completed orders\" matches ~955k rows. With no usable index the planner scans the table and runs a top-N heapsort over everything it matched, just to discard all but 20 rows.",
+      "fix": "A composite index on `(status, ordered_at DESC)` lets PostgreSQL seek to the first matching entry and walk 20 index tuples in order. No sort node at all, and the cost stops depending on how many rows match.",
+      "sameSql": true,
+      "fixKind": "index",
+      "baselineSql": "SELECT id, customer_id, ordered_at, total_amount\n              FROM orders\n             WHERE status = $1\n             ORDER BY ordered_at DESC\n             LIMIT 20",
+      "optimisedSql": "SELECT id, customer_id, ordered_at, total_amount\n              FROM orders\n             WHERE status = $1\n             ORDER BY ordered_at DESC\n             LIMIT 20",
+      "fixSql": [
+        "CREATE INDEX idx_orders_status_ordered_at ON orders (status, ordered_at DESC)"
+      ],
+      "preSql": [],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          142.399,
+          152.053,
+          145.968,
+          179.384,
+          144.615
+        ],
+        "medianMs": 145.968,
+        "meanMs": 152.8838,
+        "minMs": 142.399,
+        "maxMs": 179.384,
+        "planningMs": 0.069,
+        "shape": [
+          "Limit",
+          "Gather Merge",
+          "Sort",
+          "Seq Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 2728,
+          "read": 6653
+        },
+        "planText": "Limit  (cost=26102.30..26104.63 rows=20 width=30) (actual time=119.693..142.427 rows=20 loops=1)\n  Buffers: shared hit=2824 read=6557\n  ->  Gather Merge  (cost=26102.30..118943.01 rows=795722 width=30) (actual time=119.692..142.425 rows=20 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=2824 read=6557\n        ->  Sort  (cost=25102.27..26096.92 rows=397861 width=30) (actual time=81.807..81.808 rows=17 loops=3)\n              Sort Key: ordered_at DESC\n              Sort Method: top-N heapsort  Memory: 27kB\n              Buffers: shared hit=2824 read=6557\n              Worker 0:  Sort Method: top-N heapsort  Memory: 27kB\n              Worker 1:  Sort Method: top-N heapsort  Memory: 27kB\n              ->  Parallel Seq Scan on orders  (cost=0.00..14515.33 rows=397861 width=30) (actual time=0.525..54.018 rows=318302 loops=3)\n                    Filter: (status = 'completed'::text)\n                    Rows Removed by Filter: 15031\n                    Buffers: shared hit=2750 read=6557\nPlanning Time: 0.058 ms\nExecution Time: 142.444 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          0.034,
+          0.028,
+          0.028,
+          0.03,
+          0.027
+        ],
+        "medianMs": 0.028,
+        "meanMs": 0.0294,
+        "minMs": 0.027,
+        "maxMs": 0.034,
+        "planningMs": 0.041,
+        "shape": [
+          "Limit",
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 23,
+          "read": 0
+        },
+        "planText": "Limit  (cost=0.42..1.67 rows=20 width=30) (actual time=0.013..0.021 rows=20 loops=1)\n  Buffers: shared hit=23\n  ->  Index Scan using idx_orders_status_ordered_at on orders  (cost=0.42..59458.87 rows=954267 width=30) (actual time=0.013..0.019 rows=20 loops=1)\n        Index Cond: (status = 'completed'::text)\n        Buffers: shared hit=23\nPlanning Time: 0.041 ms\nExecution Time: 0.028 ms"
+      },
+      "speedup": 5213.142857142857,
+      "sizes": null
+    },
+    {
+      "id": "05",
+      "slug": "offset-pagination",
+      "title": "Deep OFFSET pagination",
+      "claim": "OFFSET does not skip work -- it does the work and throws it away.",
+      "problem": "`LIMIT 20 OFFSET 500000` reads 500,020 rows and discards 500,000 of them. Page 1 is instant and page 25,000 is not, so this degrades exactly where an API is least likely to be tested. No index fixes it, because the index still has to be walked past every skipped entry.",
+      "fix": "Keyset (cursor) pagination: remember the last key you emitted and seek straight to it. Cost per page is constant no matter how deep you are. The trade-off is that you lose random page access -- you can go next/previous, but not jump to \"page 400\".",
+      "sameSql": false,
+      "fixKind": "query rewrite",
+      "baselineSql": "SELECT id, customer_id, ordered_at\n              FROM orders\n             ORDER BY id\n             LIMIT 20 OFFSET $1",
+      "optimisedSql": "SELECT id, customer_id, ordered_at\n              FROM orders\n             WHERE id > $1\n             ORDER BY id\n             LIMIT 20",
+      "fixSql": [],
+      "preSql": [],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          81.681,
+          78.036,
+          79.447,
+          77.483,
+          74.675
+        ],
+        "medianMs": 78.036,
+        "meanMs": 78.2644,
+        "minMs": 74.675,
+        "maxMs": 81.681,
+        "planningMs": 0.053,
+        "shape": [
+          "Limit",
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 6161,
+          "read": 0
+        },
+        "planText": "Limit  (cost=17646.74..17647.45 rows=20 width=24) (actual time=78.856..78.860 rows=20 loops=1)\n  Buffers: shared hit=6161\n  ->  Index Scan using orders_pkey on orders  (cost=0.42..35293.06 rows=1000000 width=24) (actual time=0.011..68.262 rows=500020 loops=1)\n        Buffers: shared hit=6161\nPlanning Time: 0.052 ms\nExecution Time: 78.873 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          0.02,
+          0.022,
+          0.023,
+          0.022,
+          0.019
+        ],
+        "medianMs": 0.022,
+        "meanMs": 0.0212,
+        "minMs": 0.019,
+        "maxMs": 0.023,
+        "planningMs": 0.033,
+        "shape": [
+          "Limit",
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 4,
+          "read": 0
+        },
+        "planText": "Limit  (cost=0.42..1.18 rows=20 width=24) (actual time=0.010..0.013 rows=20 loops=1)\n  Buffers: shared hit=4\n  ->  Index Scan using orders_pkey on orders  (cost=0.42..18860.97 rows=498884 width=24) (actual time=0.010..0.012 rows=20 loops=1)\n        Index Cond: (id > '500000'::bigint)\n        Buffers: shared hit=4\nPlanning Time: 0.036 ms\nExecution Time: 0.020 ms"
+      },
+      "speedup": 3547.0909090909095,
+      "sizes": null
+    },
+    {
+      "id": "06",
+      "slug": "partial-index-skewed-column",
+      "title": "Partial index on a heavily skewed column",
+      "claim": "Index the 1% you query, not the 99% you never look at.",
+      "problem": "`status` is 95% `completed` and ~1% `pending`. A full index on `status` is mostly entries for rows no query ever asks about -- pure write amplification and wasted cache. But without any index, finding pending orders scans 1M rows.",
+      "fix": "A partial index with `WHERE status = 'pending'` contains only the ~10k interesting rows. It is a fraction of the size of the full index (the run reports both, measured), stays hot in cache, and adds almost nothing to write cost for the 99% of inserts that are not pending.",
+      "sameSql": true,
+      "fixKind": "index",
+      "baselineSql": "SELECT count(*) AS pending_orders\n              FROM orders\n             WHERE status = 'pending'",
+      "optimisedSql": "SELECT count(*) AS pending_orders\n              FROM orders\n             WHERE status = 'pending'",
+      "fixSql": [
+        "CREATE INDEX idx_orders_pending ON orders (id) WHERE status = 'pending'"
+      ],
+      "preSql": [],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          89.041,
+          84.721,
+          82.105,
+          95.198,
+          91.638
+        ],
+        "medianMs": 89.041,
+        "meanMs": 88.5406,
+        "minMs": 82.105,
+        "maxMs": 95.198,
+        "planningMs": 0.061,
+        "shape": [
+          "Gather",
+          "Seq Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 7847,
+          "read": 1460
+        },
+        "planText": "Finalize Aggregate  (cost=15525.55..15525.56 rows=1 width=8) (actual time=64.221..80.905 rows=1 loops=1)\n  Buffers: shared hit=7879 read=1428\n  ->  Gather  (cost=15525.33..15525.54 rows=2 width=8) (actual time=59.227..80.899 rows=3 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=7879 read=1428\n        ->  Partial Aggregate  (cost=14525.33..14525.34 rows=1 width=8) (actual time=22.685..22.685 rows=1 loops=3)\n              Buffers: shared hit=7879 read=1428\n              ->  Parallel Seq Scan on orders  (cost=0.00..14515.33 rows=4000 width=0) (actual time=0.011..22.542 rows=3311 loops=3)\n                    Filter: (status = 'pending'::text)\n                    Rows Removed by Filter: 330023\n                    Buffers: shared hit=7879 read=1428\nPlanning Time: 0.058 ms\nExecution Time: 80.927 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          0.957,
+          0.988,
+          0.968,
+          0.97,
+          0.991
+        ],
+        "medianMs": 0.97,
+        "meanMs": 0.9747999999999999,
+        "minMs": 0.957,
+        "maxMs": 0.991,
+        "planningMs": 0.051,
+        "shape": [
+          "Index Only Scan"
+        ],
+        "heapFetches": 0,
+        "buffers": {
+          "hit": 30,
+          "read": 0
+        },
+        "planText": "Aggregate  (cost=284.21..284.22 rows=1 width=8) (actual time=0.983..0.983 rows=1 loops=1)\n  Buffers: shared hit=30\n  ->  Index Only Scan using idx_orders_pending on orders  (cost=0.29..260.79 rows=9367 width=0) (actual time=0.011..0.657 rows=9932 loops=1)\n        Heap Fetches: 0\n        Buffers: shared hit=30\nPlanning Time: 0.061 ms\nExecution Time: 0.995 ms"
+      },
+      "speedup": 91.79484536082474,
+      "sizes": {
+        "full": {
+          "pretty": "6904 kB",
+          "bytes": "7069696"
+        },
+        "partial": {
+          "pretty": "240 kB",
+          "bytes": "245760"
+        }
+      }
+    },
+    {
+      "id": "07",
+      "slug": "correlated-subquery-to-lateral",
+      "title": "Two correlated subqueries where one LATERAL would do",
+      "claim": "Pulling N columns from \"the latest row\" should not mean N lookups.",
+      "problem": "Fetching two fields from each customer's most recent order via two scalar subqueries makes PostgreSQL do the same ordered lookup twice per customer. The pattern scales with the number of columns you want, which is why it tends to rot as features get added.",
+      "fix": "`LEFT JOIN LATERAL (... LIMIT 1) ON true` does the lookup once and exposes every column of the matched row. `LEFT` keeps customers with no orders, matching the subquery version's NULL behaviour -- a plain LATERAL join would silently drop them. Both runs share the same index, so this measures the query shape alone.",
+      "sameSql": false,
+      "fixKind": "query rewrite",
+      "baselineSql": "SELECT c.id,\n                   c.full_name,\n                   (SELECT o.id           FROM orders o\n                     WHERE o.customer_id = c.id\n                     ORDER BY o.ordered_at DESC LIMIT 1) AS latest_order_id,\n                   (SELECT o.total_amount FROM orders o\n                     WHERE o.customer_id = c.id\n                     ORDER BY o.ordered_at DESC LIMIT 1) AS latest_total\n              FROM customers c\n             WHERE c.country_code = $1",
+      "optimisedSql": "SELECT c.id,\n                   c.full_name,\n                   latest.id           AS latest_order_id,\n                   latest.total_amount AS latest_total\n              FROM customers c\n              LEFT JOIN LATERAL (\n                   SELECT o.id, o.total_amount\n                     FROM orders o\n                    WHERE o.customer_id = c.id\n                    ORDER BY o.ordered_at DESC\n                    LIMIT 1\n              ) AS latest ON true\n             WHERE c.country_code = $1",
+      "fixSql": [],
+      "preSql": [
+        "CREATE INDEX idx_orders_customer_ordered ON orders (customer_id, ordered_at DESC)"
+      ],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          26.628,
+          26.612,
+          26.148,
+          26.114,
+          25.9
+        ],
+        "medianMs": 26.148,
+        "meanMs": 26.280399999999997,
+        "minMs": 25.9,
+        "maxMs": 26.628,
+        "planningMs": 0.116,
+        "shape": [
+          "Seq Scan",
+          "Limit",
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 40380,
+          "read": 0
+        },
+        "planText": "Seq Scan on customers c  (cost=0.00..46328.31 rows=4877 width=43) (actual time=0.019..26.197 rows=4983 loops=1)\n  Filter: (country_code = 'OM'::bpchar)\n  Rows Removed by Filter: 45017\n  Buffers: shared hit=40380\n  SubPlan 1\n    ->  Limit  (cost=0.42..4.63 rows=1 width=16) (actual time=0.002..0.002 rows=1 loops=4983)\n          Buffers: shared hit=19932\n          ->  Index Scan using idx_orders_customer_ordered on orders o  (cost=0.42..88.79 rows=21 width=16) (actual time=0.002..0.002 rows=1 loops=4983)\n                Index Cond: (customer_id = c.id)\n                Buffers: shared hit=19932\n  SubPlan 2\n    ->  Limit  (cost=0.42..4.63 rows=1 width=14) (actual time=0.002..0.002 rows=1 loops=4983)\n          Buffers: shared hit=19932\n          ->  Index Scan using idx_orders_customer_ordered on orders o_1  (cost=0.42..88.79 rows=21 width=14) (actual time=0.001..0.001 rows=1 loops=4983)\n                Index Cond: (customer_id = c.id)\n                Buffers: shared hit=19932\nPlanning Time: 0.113 ms\nExecution Time: 26.382 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          17.454,
+          16.948,
+          16.648,
+          16.599,
+          16.669
+        ],
+        "medianMs": 16.669,
+        "meanMs": 16.863599999999998,
+        "minMs": 16.599,
+        "maxMs": 17.454,
+        "planningMs": 0.109,
+        "shape": [
+          "Nested Loop",
+          "Seq Scan",
+          "Limit",
+          "Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 20448,
+          "read": 0
+        },
+        "planText": "Nested Loop Left Join  (cost=0.42..23833.53 rows=4877 width=33) (actual time=0.018..16.356 rows=4983 loops=1)\n  Buffers: shared hit=20448\n  ->  Seq Scan on customers c  (cost=0.00..1141.00 rows=4877 width=19) (actual time=0.009..4.159 rows=4983 loops=1)\n        Filter: (country_code = 'OM'::bpchar)\n        Rows Removed by Filter: 45017\n        Buffers: shared hit=516\n  ->  Limit  (cost=0.42..4.63 rows=1 width=22) (actual time=0.002..0.002 rows=1 loops=4983)\n        Buffers: shared hit=19932\n        ->  Index Scan using idx_orders_customer_ordered on orders o  (cost=0.42..88.79 rows=21 width=22) (actual time=0.002..0.002 rows=1 loops=4983)\n              Index Cond: (customer_id = c.id)\n              Buffers: shared hit=19932\nPlanning Time: 0.111 ms\nExecution Time: 16.569 ms"
+      },
+      "speedup": 1.5686603875457434,
+      "sizes": null
+    },
+    {
+      "id": "08",
+      "slug": "covering-index-index-only-scan",
+      "title": "Covering index for an index-only scan",
+      "claim": "If the index carries every column you read, the heap is never touched.",
+      "problem": "With an index on `product_id` alone, aggregating `quantity` still requires a heap fetch per matching row to read that column -- effectively random I/O scattered across the table. The query below aggregates a slice of the catalogue rather than a single product, because at ~15 order lines per product a single-product lookup is too small for the heap access to be measurable at all.",
+      "fix": "`INCLUDE (quantity)` stores the payload in the index leaf without adding it to the ordered key. PostgreSQL can then answer entirely from the index. Caveat worth knowing: an index-only scan needs the visibility map marked all-visible, so a freshly bulk-loaded table will NOT get one until it has been vacuumed. That is why this case vacuums, and why `setup` does too.",
+      "sameSql": true,
+      "fixKind": "index",
+      "baselineSql": "SELECT count(*) AS order_lines, coalesce(sum(quantity), 0) AS units\n              FROM order_items\n             WHERE product_id BETWEEN $1 AND $2",
+      "optimisedSql": "SELECT count(*) AS order_lines, coalesce(sum(quantity), 0) AS units\n              FROM order_items\n             WHERE product_id BETWEEN $1 AND $2",
+      "fixSql": [
+        "DROP INDEX IF EXISTS idx_order_items_product",
+        "CREATE INDEX idx_order_items_product_inc ON order_items (product_id) INCLUDE (quantity)",
+        "VACUUM (ANALYZE) order_items"
+      ],
+      "preSql": [
+        "CREATE INDEX idx_order_items_product ON order_items (product_id)"
+      ],
+      "baseline": {
+        "runs": 5,
+        "timings": [
+          106.852,
+          117.231,
+          108.327,
+          114.594,
+          110.301
+        ],
+        "medianMs": 110.301,
+        "meanMs": 111.46099999999998,
+        "minMs": 106.852,
+        "maxMs": 117.231,
+        "planningMs": 0.071,
+        "shape": [
+          "Bitmap Heap Scan",
+          "Bitmap Index Scan"
+        ],
+        "heapFetches": null,
+        "buffers": {
+          "hit": 0,
+          "read": 17545
+        },
+        "planText": "Aggregate  (cost=27450.09..27450.10 rows=1 width=16) (actual time=125.851..125.852 rows=1 loops=1)\n  Buffers: shared read=17545\n  ->  Bitmap Heap Scan on order_items  (cost=466.31..27289.17 rows=32183 width=4) (actual time=4.424..122.435 rows=30154 loops=1)\n        Recheck Cond: ((product_id >= '100000'::bigint) AND (product_id <= '102000'::bigint))\n        Heap Blocks: exact=17511\n        Buffers: shared read=17545\n        ->  Bitmap Index Scan on idx_order_items_product  (cost=0.00..458.26 rows=32183 width=0) (actual time=2.402..2.402 rows=30154 loops=1)\n              Index Cond: ((product_id >= '100000'::bigint) AND (product_id <= '102000'::bigint))\n              Buffers: shared read=34\nPlanning Time: 0.089 ms\nExecution Time: 125.971 ms"
+      },
+      "optimised": {
+        "runs": 5,
+        "timings": [
+          3.282,
+          3.281,
+          3.468,
+          3.272,
+          3.339
+        ],
+        "medianMs": 3.282,
+        "meanMs": 3.3284,
+        "minMs": 3.272,
+        "maxMs": 3.468,
+        "planningMs": 0.049,
+        "shape": [
+          "Index Only Scan"
+        ],
+        "heapFetches": 0,
+        "buffers": {
+          "hit": 119,
+          "read": 0
+        },
+        "planText": "Aggregate  (cost=1274.43..1274.44 rows=1 width=16) (actual time=3.168..3.169 rows=1 loops=1)\n  Buffers: shared hit=119\n  ->  Index Only Scan using idx_order_items_product_inc on order_items  (cost=0.43..1117.23 rows=31440 width=4) (actual time=0.010..2.013 rows=30154 loops=1)\n        Index Cond: ((product_id >= '100000'::bigint) AND (product_id <= '102000'::bigint))\n        Heap Fetches: 0\n        Buffers: shared hit=119\nPlanning Time: 0.046 ms\nExecution Time: 3.179 ms"
+      },
+      "speedup": 33.60786106032907,
+      "sizes": null
+    }
+  ]
+}
