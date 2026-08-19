@@ -1,0 +1,18 @@
+{
+  "name": "pg-perf-lab",
+  "version": "1.0.0",
+  "description": "A reproducible PostgreSQL performance lab: eight realistic slow queries, the fix for each, and measured before/after EXPLAIN ANALYZE evidence.",
+  "license": "MIT",
+  "author": "Hariharasudhan",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "setup": "node bench/setup.js",
+    "bench": "node bench/run.js",
+    "teardown": "node bench/teardown.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "pg": "^8.12.0"
+  }
+}
